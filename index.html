@@ -2046,53 +2046,69 @@ function cleanSubjectLabel(rawSubj) {
   return s;
 }
 
+function stripStaleQuotedThreads(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  for (let i = 1; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (/^(?:From:|寄件者[:：]|_{10,})/i.test(t)) {
+      const lookahead = lines.slice(i, i + 6).join('\n');
+      const sentM = lookahead.match(/(?:Sent:|Date:|寄件日期[:：])[^\n]*\b(20\d\d)\b/i);
+      if (sentM) {
+        const yr = parseInt(sentM[1], 10);
+        if (yr && yr < CURRENT_YEAR - 1) {
+          return lines.slice(0, i).join('\n').trim();
+        }
+      }
+    }
+  }
+  return text;
+}
+
 function analyzeEmailLocally(parsed, sourceFileName) {
   const rawSubj = String(parsed.subject || '').replace(/\u0000+/g, '').trim();
   const subj = cleanSubjectLabel(rawSubj);
-  const cleanedNoise = stripNonAirsideFormatBlocks(cleanEmailNoise(parsed.body || ''));
-  const preLines = cleanedNoise.split(/\r?\n/);
-
-  // Detect Outlook Web pasted header noise (avatar initials, Reply/Forward buttons, received timestamp, attachment size pills)
+  const cleanedNoise = stripStaleQuotedThreads(stripNonAirsideFormatBlocks(cleanEmailNoise(parsed.body || '')));
   const effectiveAttachments = Array.isArray(parsed.attachments) ? [...parsed.attachments] : [];
   let detectedSender = String(parsed.sender || '').trim();
   let detectedTo = String(parsed.to || '').trim();
-  const bodyFilteredLines = [];
 
-  for (let i = 0; i < preLines.length; i++) {
-    const line = preLines[i];
-    const t = line.trim();
-    if (!t) { bodyFilteredLines.push(''); continue; }
-    // Capture To: / 收件者 line into detectedTo before stripping header line
-    const toM = t.match(/^(?:To:|收件者[:：]?)\s*(.+)$/i);
-    if (toM) {
-      if (!detectedTo) detectedTo = toM[1].trim();
-      continue;
+  function filterEmailLines(rawBlock) {
+    const preLines = String(rawBlock || '').split(/\r?\n/);
+    const out = [];
+    for (let i = 0; i < preLines.length; i++) {
+      const line = preLines[i];
+      const t = line.trim();
+      if (!t) { out.push(''); continue; }
+      const toM = t.match(/^(?:To:|收件者[:：]?)\s*(.+)$/i);
+      if (toM) {
+        if (!detectedTo) detectedTo = toM[1].trim();
+        continue;
+      }
+      if (/^(?:Sent:|From:|Cc:|Bcc:|Subject:|寄件者[:：]?|寄件日期[:：]?|副本[:：]?|密件副本[:：]?|主旨[:：]?)/i.test(t)) continue;
+      if (/^(?:回覆|全部回覆|轉寄|Reply|Reply\s+all|Forward)$/i.test(t)) continue;
+      if (/^(?:\d{1,2}\/\d{1,2}\/202\d|202\d\/\d{1,2}\/\d{1,2})\s*(?:\((?:週|星期)?[一二三四五六日天]\)|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*)?\s*\d{1,2}:\d{2}(?:\s*(?:AM|PM))?$/i.test(t)) continue;
+      const nextT = (preLines[i + 1] || '').trim();
+      if (/^[^\t\n\r\/\\]{1,64}\.(?:jpe?g|png|pdf|xlsx?|docx?|pptx?|zip)$/i.test(t) && /^\d+(?:\.\d+)?\s*(?:KB|MB)$/i.test(nextT)) {
+        if (!effectiveAttachments.includes(t)) effectiveAttachments.push(t);
+        i++;
+        continue;
+      }
+      if (/^\d+(?:\.\d+)?\s*(?:KB|MB)$/i.test(t)) continue;
+      if (i <= 4 && /^[A-Z]{1,2}$/.test(t) && !AIR_BRANCH_CODE_RE.test(t) && !OTHER_BRANCH_CODE_RE.test(t) && /^[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}$/.test(nextT)) {
+        if (!detectedSender) detectedSender = nextT;
+        i++;
+        continue;
+      }
+      if (i === 0 && subj && t === subj) continue;
+      out.push(line);
     }
-    if (/^(?:Sent:|From:|Cc:|Bcc:|Subject:|寄件者[:：]?|寄件日期[:：]?|副本[:：]?|密件副本[:：]?|主旨[:：]?)/i.test(t)) continue;
-    if (/^(?:回覆|全部回覆|轉寄|Reply|Reply\s+all|Forward)$/i.test(t)) continue;
-    // Outlook Web received timestamp header e.g. "28/12/2026 (週一) 10:34" or "2026/12/28 (週一) 10:34"
-    if (/^(?:\d{1,2}\/\d{1,2}\/202\d|202\d\/\d{1,2}\/\d{1,2})\s*(?:\((?:週|星期)?[一二三四五六日天]\)|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*)?\s*\d{1,2}:\d{2}(?:\s*(?:AM|PM))?$/i.test(t)) continue;
-    // Pasted attachment pill in Outlook Web: "TS8.jpeg" followed by "42 KB"
-    const nextT = (preLines[i + 1] || '').trim();
-    if (/^[^\t\n\r\/\\]{1,64}\.(?:jpe?g|png|pdf|xlsx?|docx?|pptx?|zip)$/i.test(t) && /^\d+(?:\.\d+)?\s*(?:KB|MB)$/i.test(nextT)) {
-      if (!effectiveAttachments.includes(t)) effectiveAttachments.push(t);
-      i++; // skip size line too
-      continue;
-    }
-    if (/^\d+(?:\.\d+)?\s*(?:KB|MB)$/i.test(t)) continue;
-    // Outlook Web avatar initials + sender name at top of pasted email (e.g. "SH" followed by "Sally Ho")
-    if (i <= 4 && /^[A-Z]{1,2}$/.test(t) && !AIR_BRANCH_CODE_RE.test(t) && !OTHER_BRANCH_CODE_RE.test(t) && /^[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}$/.test(nextT)) {
-      if (!detectedSender) detectedSender = nextT;
-      i++;
-      continue;
-    }
-    // Skip duplicate first line if identical to subject in pasted text
-    if (i === 0 && subj && t === subj) continue;
-    bodyFilteredLines.push(line);
+    return out.join('\n').trim();
   }
 
-  const rawBody = bodyFilteredLines.join('\n').trim();
-  const { top: topBody, full: fullBody } = splitTopAndFull(rawBody);
+  // Split top reply vs full thread BEFORE stripping From:/Sent: headers so RE:/FW: topBody stays accurate
+  const splitRaw = splitTopAndFull(cleanedNoise);
+  const topBody = filterEmailLines(splitRaw.top);
+  const fullBody = filterEmailLines(splitRaw.full);
   const combined = `${subj}\n${detectedTo}\n${fullBody}`.trim();
 
   const hasAirside = /\b(AIRSIDE|AIR|AS|AI)\b|Airside|啟德/i.test(combined);
@@ -2156,9 +2172,13 @@ function analyzeEmailLocally(parsed, sourceFileName) {
   }
 
   // 1) CS留貨 / Reserve for or to customer (Priority: explicit pickup date > SessionDate > blank; never Date_Added!)
+  const isEquipOrLogisticsEarly = /叉電機|power\s*bank|充電寶|裝機|撤機|拆機|換機|收機|自助機|租借機|物流送來|師傅.*(?:裝|拆|到|上門)|擺放位置/i.test(combined);
   const csCheckText = `${subj}\n${topBody}`.replace(/\breserves?\s+(?:the\s+|all\s+)?rights?\b/gi, '');
-  const isCsReserve = /\bReserve\s+(?!the\s+right\b)[^\n\r]{1,60}?\b(?:for|to)\s+(?:Mr\.?|Ms\.?|Mrs\.?|Miss|Dr\.?|[A-Za-z\u4e00-\u9fff])/i.test(csCheckText)
-    || /留[^\n\r]{0,20}海報|find\s+duty\s+manager|找當值經理/i.test(combined);
+  const isCsReserve = !isEquipOrLogisticsEarly && (
+    /\bReserve\s+(?!the\s+right\b)[^\n\r]{1,60}?\b(?:for|to)\s+(?:Mr\.?|Ms\.?|Mrs\.?|Miss|Dr\.?|[A-Za-z\u4e00-\u9fff])/i.test(csCheckText)
+    || /留[^\n\r]{0,20}海報/i.test(combined)
+    || (/(?:find\s+duty\s+manager|找當值經理)/i.test(csCheckText) && !/師傅|安裝|裝機|維修|滅蟲/i.test(csCheckText))
+  );
   if (isCsReserve) {
     const custM = subj.match(/(?:for|to)\s+([A-Za-z][A-Za-z .]{1,22}|[\u4e00-\u9fff]{2,5})/i)
                || topBody.match(/(?:for|to)\s+([A-Za-z][A-Za-z .]{1,22}|[\u4e00-\u9fff]{2,5})/i);
@@ -2224,7 +2244,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
 
     // 2B) 設備安裝／撤機／物流送貨／分店數量表（例如：Keeta 叉電機 AIR T8 x 1 裝機）
     const tableInfo = extractAirsideTableSpec(fullBody);
-    const isEquipOrLogistics = /叉電機|power\s*bank|充電寶|裝機|撤機|拆機|換機|收機|自助機|租借機|物流送來|師傅.*(?:裝|拆|到|上門)|擺放位置/i.test(combined);
+    const isEquipOrLogistics = isEquipOrLogisticsEarly;
     if (isEquipOrLogistics || (tableInfo.hasBranchTable && tableInfo.airSpec && !/放映|開售|預售|票價|告示/.test(combined))) {
       const isAirRel = tableInfo.hasBranchTable ? tableInfo.hasAirInTable : airsideRelevant;
       const airSpec = tableInfo.airSpec;
@@ -2234,7 +2254,8 @@ function analyzeEmailLocally(parsed, sourceFileName) {
       const qtyNum = modelQtyM ? parseInt(modelQtyM[2], 10) : 1;
 
       const brandParenM = fullBody.match(/(?:品牌|牌子)\s*[（(]([^）)]{1,20})[）)]/i);
-      const subjLeadBrandM = subj.match(/^([A-Za-z][A-Za-z0-9\-]{1,15})\b/);
+      const subjCleanForBrand = subj.replace(/^(?:RE|FW|FWD|轉寄|回覆)[_:：\s]+/i, '').trim();
+      const subjLeadBrandM = subjCleanForBrand.match(/^([A-Za-z][A-Za-z0-9\-]{1,15})\b/);
       const brand = brandParenM
         ? brandParenM[1].trim()
         : (subjLeadBrandM && !/^(?:RE|FW|FWD|AIR|AIRSIDE|MCL|Dear|Notice|Weekly)$/i.test(subjLeadBrandM[1]) ? subjLeadBrandM[1].trim() : '');
@@ -2297,13 +2318,24 @@ function analyzeEmailLocally(parsed, sourceFileName) {
       ].filter(Boolean);
 
       const actParts = [];
-      if (/這幾天.*收到|物流送來/.test(fullBody)) {
+      // Surface latest RE: topBody instructions for Airside (e.g. "師傅今天會到來安裝" / "Airside請放在獨立counter...")
+      const topLines = topBody.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const topInstallLine = topLines.find(l => /師傅.*(?:今天|今日|明天|明日|到來|安裝|上門)|今天會到來|今日會到來/.test(l));
+      const topAirPlaceLine = topLines.find(l => /(?:AIRSIDE|AIR|啟德)/i.test(l) && /請放|放[在喺]|擺放|位置|counter|枱面/i.test(l));
+      if (topInstallLine) actParts.push(`⚡${topInstallLine.replace(/[。]+$/, '')}`);
+      if (topAirPlaceLine && topAirPlaceLine !== topInstallLine) actParts.push(topAirPlaceLine.replace(/[。]+$/, ''));
+
+      if (airSpec && (topInstallLine || topAirPlaceLine)) {
+        actParts.push(`AIR：${airSpec}`);
+      } else if (/這幾天.*收到|物流送來/.test(fullBody)) {
         actParts.push(`留意這幾天物流送來${contextTag || '設備'}${airSpec ? '（AIR：' + airSpec + '）' : ''}先行收貨點算`);
       } else if (airSpec) {
         actParts.push(`AIR 分配數量及規格：${airSpec}`);
       }
-      const deferLine = fullBody.split(/\r?\n/).map(s => s.trim()).find(l => /另一個電郵通知|另行通知|擺放位置/.test(l));
-      if (deferLine) actParts.push(deferLine.replace(/[。]+$/, ''));
+      if (!topInstallLine && !topAirPlaceLine) {
+        const deferLine = fullBody.split(/\r?\n/).map(s => s.trim()).find(l => /另一個電郵通知|另行通知|擺放位置/.test(l));
+        if (deferLine) actParts.push(deferLine.replace(/[。]+$/, ''));
+      }
       if (!actParts.length) actParts.push('跟進收貨及現場安裝安排');
 
       return [{
