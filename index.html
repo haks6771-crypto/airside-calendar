@@ -1944,7 +1944,8 @@ function cleanEmailNoise(text) {
       .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)))
       .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
   }
-  s = s.replace(/\n\s*(?:Confidentiality\s*Notice|DISCLAIMER|This\s+e-?mail\s+and\s+any\s+attachments\s+are\s+confidential|免責聲明|本電郵及其附件)[\s\S]*$/i, '');
+  s = s.replace(/\n\s*(?:_{10,}|-{10,})\s*\n[\s\S]*(?:confidential|disclaimer|intended\s+recipient|reserve\s+the\s+right|免責聲明|機密|指定收件人)[\s\S]*$/i, '');
+  s = s.replace(/\n\s*(?:Confidentiality\s*Notice|DISCLAIMER|This\s+e-?mail\s+(?:and\s+any\s+(?:attachments|files)|message)|The\s+information\s+contained\s+in\s+this|If\s+you\s+(?:are\s+not\s+the\s+intended\s+recipient|have\s+received\s+this\s+e-?mail\s+in\s+error)|Please\s+consider\s+the\s+environment|免責聲明|本電郵及(?:其|任何)附件|如閣下並非(?:本電郵的)?指定收件人)[\s\S]*$/i, '');
   s = s.replace(/\n\s*(?:Best\s+regards|Warm\s+regards|Kind\s+regards|Thanks\s*&\s*Regards|Regards)[,，]?\s*\n[\s\S]{0,600}$/i, '');
   s = s.replace(/\n\s*(?:Many\s+thanks|Thank\s+you|Thanks)[,，!]?\s*(?:\n\s*[A-Za-z][A-Za-z .\-]{0,30}\s*)?$/i, '');
   return s.trim();
@@ -2155,7 +2156,10 @@ function analyzeEmailLocally(parsed, sourceFileName) {
   }
 
   // 1) CS留貨 / Reserve for or to customer (Priority: explicit pickup date > SessionDate > blank; never Date_Added!)
-  if (/\bReserve\b.*\b(?:for|to)\b|留.*海報|find\s+duty\s+manager|找當值經理/i.test(combined)) {
+  const csCheckText = `${subj}\n${topBody}`.replace(/\breserves?\s+(?:the\s+|all\s+)?rights?\b/gi, '');
+  const isCsReserve = /\bReserve\s+(?!the\s+right\b)[^\n\r]{1,60}?\b(?:for|to)\s+(?:Mr\.?|Ms\.?|Mrs\.?|Miss|Dr\.?|[A-Za-z\u4e00-\u9fff])/i.test(csCheckText)
+    || /留[^\n\r]{0,20}海報|find\s+duty\s+manager|找當值經理/i.test(combined);
+  if (isCsReserve) {
     const custM = subj.match(/(?:for|to)\s+([A-Za-z][A-Za-z .]{1,22}|[\u4e00-\u9fff]{2,5})/i)
                || topBody.match(/(?:for|to)\s+([A-Za-z][A-Za-z .]{1,22}|[\u4e00-\u9fff]{2,5})/i);
     const cust = custM ? custM[1].trim() : '客人';
