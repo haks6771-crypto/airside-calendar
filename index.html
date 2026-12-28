@@ -841,12 +841,12 @@
             <span>匯入預覽</span>
             <span id="stagingCount" class="text-xs px-2 py-0.5 rounded-full bg-[#edeae2] text-[#242627] font-bold">0</span>
           </h2>
-          <p class="text-xs text-[#52565a]">如電郵冇列明具體日期（例如 Notice 告示），請先核對日期再按「加入日曆」。</p>
+          <p class="text-xs text-[#52565a]">如電郵未列明具體日期（例如待另行通知），日期可留空直接加入，日後再補填。</p>
         </div>
         <div class="flex items-center gap-2">
           <button id="btnAiEnhanceAll" class="hidden"></button>
           <button id="btnAddAllStaged" class="px-3.5 py-1.5 rounded-lg bg-[#3b525f] hover:bg-[#2c3e48] text-white text-xs sm:text-sm font-semibold transition">全部加入日曆</button>
-          <button id="btnClearStaged" class="px-3 py-1.5 rounded-lg bg-[#edeae2] hover:bg-[#e3dfd4] text-[#5c5f61] text-xs font-semibold transition">清除預覽</button>
+          <button id="btnClearStaged" class="px-3.5 py-1.5 rounded-lg bg-[#edeae2] hover:bg-[#e3dfd4] text-[#5c5f61] text-xs font-semibold transition">清除預覽</button>
         </div>
       </div>
       <div id="stagingList" class="space-y-2.5"></div>
@@ -894,6 +894,20 @@
         <span class="text-[11px] text-[#b59d54]">展開／收合</span>
       </button>
       <div id="pinnedList" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 mt-2.5"></div>
+    </section>
+
+    <!-- Undated / TBD Pending Events (Collapsible, Nordic Minimal) -->
+    <section id="undatedSection" class="hidden apple-card rounded-2xl p-3 sm:p-4">
+      <button id="btnToggleUndated" type="button" class="w-full flex items-center justify-between gap-2 text-left">
+        <div class="flex items-center gap-2">
+          <span id="undatedChevron" class="text-xs text-[#52565a]">▾</span>
+          <span class="text-xs sm:text-sm font-bold text-[#242627]">待定日期事項</span>
+          <span id="undatedDots" class="flex items-center gap-1"></span>
+          <span id="undatedCount" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#edeae2] text-[#242627]">0 項</span>
+        </div>
+        <span class="text-[11px] text-[#52565a]">展開／收合</span>
+      </button>
+      <div id="undatedList" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 mt-2.5"></div>
     </section>
 
     <!-- Full-Width Spacious Monthly Calendar (Nordic Minimal, Zero-AI) -->
@@ -1124,7 +1138,10 @@
       <input type="hidden" id="editId" />
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <label class="block text-xs font-bold text-[#242627] mb-1">日期</label>
+          <div class="flex items-center justify-between mb-1">
+            <label for="editDate" class="block text-xs font-bold text-[#242627]">日期 <span class="font-normal text-[#52565a]">(可留空)</span></label>
+            <button type="button" id="btnClearEditDate" class="text-[11px] font-semibold text-[#3b525f] hover:underline">待定留空</button>
+          </div>
           <input type="date" id="editDate" class="w-full rounded-lg border border-[#e6e2d8] bg-[#fdfcf9] text-[#242627] px-3 py-2 text-sm" />
           <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#7c6018] mt-1 cursor-pointer">
             <input type="checkbox" id="editPinned" class="rounded border-amber-300 text-amber-600" />
@@ -1459,7 +1476,72 @@ function parseOutlookMsg(arrayBuffer) {
     }
   }
 
-  let subject = '', body = '', sender = '', to = '', cc = '', headers = '';
+  function decodeHtmlBytes(u8) {
+    let utf8 = '';
+    try {
+      utf8 = new TextDecoder('utf-8', { fatal: false }).decode(u8).replace(/\0/g, '');
+    } catch {
+      utf8 = decodeAnsi(u8);
+    }
+    const csM = utf8.match(/charset\s*=\s*["']?([A-Za-z0-9_\-]+)/i);
+    const cs = csM ? csM[1].toLowerCase() : '';
+    if (cs && cs !== 'utf-8' && cs !== 'utf8' && cs !== 'us-ascii') {
+      try {
+        return new TextDecoder(cs, { fatal: false }).decode(u8).replace(/\0/g, '').trim();
+      } catch {}
+    }
+    return utf8.trim();
+  }
+
+  function decompressRtfLzfu(u8) {
+    if (!u8 || u8.length < 16) return '';
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const magic = dv.getUint32(8, true);
+    if (magic === 0x414C454D) { // "MELA" uncompressed RTF
+      return decodeAnsi(u8.subarray(16));
+    }
+    if (magic !== 0x75465A4C) return ''; // "LZFu"
+    const rawSize = dv.getUint32(4, true);
+    const pre = '{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript \\fdecor MS Sans SerifSymbolArialTimes New RomanCourier{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx';
+    const dict = new Uint8Array(4096);
+    for (let i = 0; i < pre.length; i++) dict[i] = pre.charCodeAt(i);
+    let wp = pre.length;
+    const out = [];
+    let ip = 16;
+    while (ip < u8.length && out.length < rawSize) {
+      const ctrl = u8[ip++];
+      for (let bit = 0; bit < 8 && ip < u8.length && out.length < rawSize; bit++) {
+        if (ctrl & (1 << bit)) {
+          if (ip + 1 >= u8.length) break;
+          const b1 = u8[ip++], b2 = u8[ip++];
+          const ref = (b1 << 4) | (b2 >> 4);
+          const len = (b2 & 0x0F) + 2;
+          if (ref === wp) { ip = u8.length; break; }
+          for (let k = 0; k < len && out.length < rawSize; k++) {
+            const c = dict[(ref + k) & 4095];
+            out.push(c);
+            dict[wp] = c;
+            wp = (wp + 1) & 4095;
+          }
+        } else {
+          const c = u8[ip++];
+          out.push(c);
+          dict[wp] = c;
+          wp = (wp + 1) & 4095;
+        }
+      }
+    }
+    let rtf = decodeAnsi(new Uint8Array(out));
+    rtf = rtf.replace(/\\u(-?\d+)\??/g, (_, n) => {
+      const code = parseInt(n, 10);
+      return String.fromCharCode(code < 0 ? code + 65536 : code);
+    });
+    rtf = rtf.replace(/\\par\b|\\line\b|\\row\b/gi, '\n').replace(/\\tab\b|\\cell\b/gi, '\t');
+    rtf = rtf.replace(/\\'[0-9a-fA-F]{2}/g, ' ').replace(/\\[a-zA-Z]+-?\d*\s?/g, '').replace(/[{}]/g, '');
+    return rtf.trim();
+  }
+
+  let subject = '', body = '', htmlBody = '', rtfBytes = null, sender = '', to = '', cc = '', headers = '';
   const attachments = [];
 
   for (const e of entries) {
@@ -1469,16 +1551,27 @@ function parseOutlookMsg(arrayBuffer) {
     else if (n === '__substg1.0_0037001E' && !subject) subject = decodeAnsi(readEntryData(e));
     else if (n === '__substg1.0_1000001F') body = decodeUtf16Le(readEntryData(e));
     else if (n === '__substg1.0_1000001E' && !body) body = decodeAnsi(readEntryData(e));
+    else if (n === '__substg1.0_10130102' && !htmlBody) htmlBody = decodeHtmlBytes(readEntryData(e));
+    else if (n === '__substg1.0_1013001F' && !htmlBody) htmlBody = decodeUtf16Le(readEntryData(e));
+    else if (n === '__substg1.0_1013001E' && !htmlBody) htmlBody = decodeHtmlBytes(readEntryData(e));
+    else if (n === '__substg1.0_10090102' && !rtfBytes) rtfBytes = readEntryData(e);
     else if (n === '__substg1.0_0C1A001F') sender = decodeUtf16Le(readEntryData(e));
     else if (n === '__substg1.0_0C1A001E' && !sender) sender = decodeAnsi(readEntryData(e));
     else if (n === '__substg1.0_0E04001F') to = decodeUtf16Le(readEntryData(e));
     else if (n === '__substg1.0_0E03001F') cc = decodeUtf16Le(readEntryData(e));
     else if (n === '__substg1.0_007D001F') headers = decodeUtf16Le(readEntryData(e));
-    else if (n === '__substg1.0_3707001F') {
+    else if (n === '__substg1.0_3707001F' || n === '__substg1.0_3704001F') {
       const fn = decodeUtf16Le(readEntryData(e));
+      if (fn && !attachments.includes(fn)) attachments.push(fn);
+    } else if (n === '__substg1.0_3707001E' || n === '__substg1.0_3704001E') {
+      const fn = decodeAnsi(readEntryData(e));
       if (fn && !attachments.includes(fn)) attachments.push(fn);
     }
   }
+
+  if (!body && htmlBody) body = htmlBody;
+  else if (htmlBody && /<table\b/i.test(htmlBody) && body.length < 40) body = htmlBody;
+  if (!body && rtfBytes) body = decompressRtfLzfu(rtfBytes);
 
   let dateHeader = '';
   if (headers) {
@@ -1487,6 +1580,155 @@ function parseOutlookMsg(arrayBuffer) {
   }
 
   return { subject, body, sender, to, cc, attachments, dateHeader };
+}
+
+// ============================================================
+// 1B. PURE-JS .EML (RFC 822 / MIME) PARSER (Zero Dependency)
+// ============================================================
+function decodeMimeWords(str) {
+  if (!str) return '';
+  const joined = String(str).replace(/\?=\s+=\?/g, '?==?');
+  return joined.replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (_, charset, enc, data) => {
+    try {
+      let bytes;
+      if (enc.toUpperCase() === 'B') {
+        const bin = atob(data.replace(/\s+/g, ''));
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } else {
+        const q = data.replace(/_/g, ' ');
+        const arr = [];
+        for (let i = 0; i < q.length; i++) {
+          if (q[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(q.slice(i + 1, i + 3))) {
+            arr.push(parseInt(q.slice(i + 1, i + 3), 16));
+            i += 2;
+          } else {
+            arr.push(q.charCodeAt(i));
+          }
+        }
+        bytes = new Uint8Array(arr);
+      }
+      return new TextDecoder(charset.toLowerCase(), { fatal: false }).decode(bytes);
+    } catch {
+      return data;
+    }
+  });
+}
+
+function decodeMimePartBody(rawBody, encoding, charset) {
+  const enc = String(encoding || '').trim().toLowerCase();
+  const cs = String(charset || 'utf-8').trim().toLowerCase().replace(/^["']|["']$/g, '') || 'utf-8';
+  try {
+    if (enc === 'base64') {
+      const cleaned = rawBody.replace(/[^A-Za-z0-9+/=]/g, '');
+      const bin = atob(cleaned);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder(cs, { fatal: false }).decode(bytes);
+    }
+    if (enc === 'quoted-printable') {
+      const softJoined = rawBody.replace(/=\r?\n/g, '');
+      const arr = [];
+      for (let i = 0; i < softJoined.length; i++) {
+        if (softJoined[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(softJoined.slice(i + 1, i + 3))) {
+          arr.push(parseInt(softJoined.slice(i + 1, i + 3), 16));
+          i += 2;
+        } else {
+          arr.push(softJoined.charCodeAt(i) & 0xFF);
+        }
+      }
+      return new TextDecoder(cs, { fatal: false }).decode(new Uint8Array(arr));
+    }
+  } catch {}
+  return rawBody;
+}
+
+function parseMimeHeaders(headerBlock) {
+  const unfolded = String(headerBlock || '').replace(/\r?\n[ \t]+/g, ' ');
+  const map = {};
+  for (const line of unfolded.split(/\r?\n/)) {
+    const idx = line.indexOf(':');
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim().toLowerCase();
+    const val = line.slice(idx + 1).trim();
+    map[key] = map[key] ? `${map[key]}, ${val}` : val;
+  }
+  return map;
+}
+
+function parseEmlFile(rawText, fallbackName) {
+  const text = String(rawText || '');
+  const cleanName = String(fallbackName || '').replace(/\.(?:eml|msg|txt)$/i, '').trim();
+  const splitMatch = text.match(/\r?\n\r?\n/);
+  const headSample = splitMatch ? text.slice(0, splitMatch.index) : text.slice(0, 800);
+  const looksLikeMime = /^(?:From|To|Subject|Date|MIME-Version|Content-Type|Received|Return-Path|Message-ID):/mi.test(headSample);
+  if (!looksLikeMime || !splitMatch) {
+    return { subject: cleanName, body: text, sender: '', to: '', cc: '', attachments: [] };
+  }
+
+  const topHeaders = parseMimeHeaders(headSample);
+  const subject = decodeMimeWords(topHeaders['subject'] || '') || cleanName;
+  const fromRaw = decodeMimeWords(topHeaders['from'] || '');
+  const sender = fromRaw.replace(/<[^>]+>/g, '').replace(/["']/g, '').trim();
+  const to = decodeMimeWords(topHeaders['to'] || '');
+  const cc = decodeMimeWords(topHeaders['cc'] || '');
+  const dateHeader = topHeaders['date'] || '';
+  const attachments = [];
+  const plainParts = [];
+  const htmlParts = [];
+
+  function walkPart(headers, bodyChunk) {
+    const ct = headers['content-type'] || 'text/plain';
+    const cd = headers['content-disposition'] || '';
+    const cte = headers['content-transfer-encoding'] || '';
+
+    const fnStarM = (cd + '; ' + ct).match(/(?:filename|name)\*\s*=\s*([^;'"]+)''([^;\r\n]+)/i);
+    const fnPlainM = (cd + '; ' + ct).match(/(?:filename|name)\s*=\s*"?([^";\r\n]+)"?/i);
+    let attName = '';
+    if (fnStarM) {
+      try { attName = decodeURIComponent(fnStarM[2].trim()); } catch { attName = fnStarM[2].trim(); }
+    } else if (fnPlainM) {
+      attName = decodeMimeWords(fnPlainM[1].trim());
+    }
+    if (attName && (/^attachment/i.test(cd) || !/^text\/(?:plain|html)/i.test(ct))) {
+      if (!attachments.includes(attName)) attachments.push(attName);
+    }
+
+    const boundM = ct.match(/boundary\s*=\s*"?([^";\r\n]+)"?/i);
+    if (/^multipart\//i.test(ct) && boundM) {
+      const b = boundM[1];
+      const escB = b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const segs = bodyChunk.split(new RegExp(`--${escB}(?:--)?\\r?\\n?`));
+      for (let i = 1; i < segs.length; i++) {
+        const seg = segs[i];
+        if (!seg || !seg.trim() || seg.trim() === '--') continue;
+        const sm = seg.match(/\r?\n\r?\n/);
+        if (!sm) continue;
+        const subH = parseMimeHeaders(seg.slice(0, sm.index));
+        const subB = seg.slice(sm.index + sm[0].length);
+        walkPart(subH, subB);
+      }
+      return;
+    }
+
+    if (/^attachment/i.test(cd)) return;
+    const csM = ct.match(/charset\s*=\s*"?([^";\s]+)"?/i);
+    const charset = csM ? csM[1] : 'utf-8';
+    if (/^text\/plain/i.test(ct)) {
+      plainParts.push(decodeMimePartBody(bodyChunk, cte, charset));
+    } else if (/^text\/html/i.test(ct)) {
+      htmlParts.push(decodeMimePartBody(bodyChunk, cte, charset));
+    }
+  }
+
+  walkPart(topHeaders, text.slice(splitMatch.index + splitMatch[0].length));
+  const htmlJoined = htmlParts.join('\n').trim();
+  const plainJoined = plainParts.join('\n').trim();
+  const chosenBody = (htmlJoined && /<table\b/i.test(htmlJoined))
+    ? htmlJoined
+    : (plainJoined || htmlJoined);
+
+  return { subject, body: chosenBody, sender, to, cc, attachments, dateHeader };
 }
 
 // ============================================================
@@ -1578,7 +1820,9 @@ function extractFrontlineNotes(fullText, attachments) {
   const notes = [];
   const add = s => { if (s && !notes.includes(s)) notes.push(s); };
 
-  if (attachments && attachments.length) add(`列印附件(${attachments[0]})`);
+  if (attachments && attachments.length && !/式樣請見附件|款式請見附件/.test(fullText)) {
+    add(`列印附件(${attachments[0]})`);
+  }
   if (/預售.*票房|票房.*告示/.test(fullText)) add('預售起放票房告示');
   if (/院入口|影院入口/.test(fullText)) add('放映前放院入口');
   if (/閃光效果|Photo-sensitivit/i.test(fullText)) add('閃光效果提醒');
@@ -1683,50 +1927,206 @@ function stripNonAirsideFormatBlocks(text) {
 function cleanEmailNoise(text) {
   let s = String(text || '');
   s = s.replace(/\u0000+/g, '').replace(/data:image\/[a-z+]+;base64,[A-Za-z0-9+/=\s]{40,}/gi, '');
-  if (/<(?:html|body|div|table|p|br)\b/i.test(s)) {
-    s = s.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<script[\s\S]*?<\/script>/gi, '')
-      .replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>|<\/div>|<\/tr>/gi, '\n').replace(/<[^>]+>/g, ' ');
+  if (/<(?:html|body|div|table|tr|td|p|br|span)\b/i.test(s)) {
+    s = s.replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/t[dh]>/gi, '\t')
+      .replace(/<\/p>|<\/div>|<\/tr>|<\/li>|<\/h[1-6]>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'")
+      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)))
+      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
   }
   s = s.replace(/\n\s*(?:Confidentiality\s*Notice|DISCLAIMER|This\s+e-?mail\s+and\s+any\s+attachments\s+are\s+confidential|免責聲明|本電郵及其附件)[\s\S]*$/i, '');
   s = s.replace(/\n\s*(?:Best\s+regards|Warm\s+regards|Kind\s+regards|Thanks\s*&\s*Regards|Regards)[,，]?\s*\n[\s\S]{0,600}$/i, '');
+  s = s.replace(/\n\s*(?:Many\s+thanks|Thank\s+you|Thanks)[,，!]?\s*(?:\n\s*[A-Za-z][A-Za-z .\-]{0,30}\s*)?$/i, '');
   return s.trim();
 }
 
+const AIR_BRANCH_CODE_RE = /^(?:MCL\s*)?(?:AIRSIDE|AIR|AS)(?:\s*Cinema|\s*戲院)?$|^啟德$/i;
+const OTHER_BRANCH_CODE_RE = /^(?:MCL\s*)?(?:CSW|TF|Telford|TKO|Metro|Cinema\s*Metro|STAR|Star|GW|Grand\s*Windsor|ONE|The\s*One|CG|Citygate|AMOY|Amoy|K11(?:\s*Art\s*House)?|MT|Movie\s*Town|FG|Festival\s*Grand|CP|Cyberport|StagE|KH|Kornhill|JP)(?:\s*Cinema|\s*戲院)?$/i;
+
+function isBranchCodeToken(s) {
+  const t = String(s || '').trim();
+  return AIR_BRANCH_CODE_RE.test(t) || OTHER_BRANCH_CODE_RE.test(t);
+}
+
+function isSpecValueLine(s) {
+  const t = String(s || '').trim();
+  if (!t || t.length > 90) return false;
+  if (isBranchCodeToken(t)) return false;
+  if (/[。！!]$|將於.*通知|請見附件|^Dear\b|^Thanks\b|^Regards\b|^數量如下/i.test(t)) return false;
+  return true;
+}
+
+function extractAirsideTableSpec(bodyText) {
+  const rawLines = String(bodyText || '').split(/\r?\n/);
+  let otherRowCount = 0;
+  let hasAirRow = false;
+  let airSpec = '';
+
+  // Pass 1: Horizontal rows (tab / pipe / colon / 2+ spaces separated, e.g. "AIR\tT8 x 1 (275mm x 251mm x 230mm)")
+  for (let i = 0; i < rawLines.length; i++) {
+    const ln = rawLines[i].replace(/\t+$/g, '').trim();
+    if (!ln) continue;
+    const airRowM = ln.match(/^(?:MCL\s*)?(?:AIRSIDE|AIR|AS)(?:\s*Cinema|\s*戲院)?(?:\s*[\t|｜:：]\s*|\s{2,})(.+)$/i);
+    if (airRowM && isSpecValueLine(airRowM[1])) {
+      hasAirRow = true;
+      let val = airRowM[1].replace(/\t+/g, ' ').replace(/\s+/g, ' ').trim();
+      const nextLn = (rawLines[i + 1] || '').trim();
+      if (nextLn && /^[（(][^）)]*(?:mm|cm|\d+\s*[x×]\s*\d+)[^）)]*[）)]$/i.test(nextLn) && !val.includes(nextLn)) {
+        val += ' ' + nextLn;
+      }
+      airSpec = val;
+    } else if (/^(?:MCL\s*)?(?:CSW|TF|Telford|TKO|STAR|GW|ONE|CG|AMOY|K11|MT|FG|CP|StagE)(?:\s*Cinema)?(?:\s*[\t|｜:：]\s*|\s{2,}).+$/i.test(ln) || OTHER_BRANCH_CODE_RE.test(ln)) {
+      otherRowCount++;
+    }
+  }
+  if (airSpec) {
+    return { airSpec, hasBranchTable: true, hasAirInTable: true };
+  }
+
+  // Pass 2: Vertical table tokens (one cell per line, including rowspan merged cells)
+  const toks = rawLines.map(l => l.replace(/\t+/g, ' ').trim()).filter(Boolean);
+  let vertOtherCnt = 0;
+  for (let i = 0; i < toks.length; i++) {
+    if (OTHER_BRANCH_CODE_RE.test(toks[i])) vertOtherCnt++;
+    if (AIR_BRANCH_CODE_RE.test(toks[i])) {
+      hasAirRow = true;
+      // Direct value right after AIR
+      if (i + 1 < toks.length && isSpecValueLine(toks[i + 1])) {
+        let val = toks[i + 1];
+        if (i + 2 < toks.length && /^[（(][^）)]*(?:mm|cm|\d+\s*[x×]\s*\d+)[^）)]*[）)]$/i.test(toks[i + 2])) {
+          val += ' ' + toks[i + 2];
+        }
+        return { airSpec: val, hasBranchTable: true, hasAirInTable: true };
+      }
+      // Merged rowspan group: check trailing shared value after contiguous branch codes, else leading shared value
+      let j = i + 1;
+      while (j < toks.length && isBranchCodeToken(toks[j])) j++;
+      if (j < toks.length && isSpecValueLine(toks[j])) {
+        let val = toks[j];
+        if (j + 1 < toks.length && /^[（(][^）)]*(?:mm|cm|\d+\s*[x×]\s*\d+)[^）)]*[）)]$/i.test(toks[j + 1])) {
+          val += ' ' + toks[j + 1];
+        }
+        return { airSpec: val, hasBranchTable: true, hasAirInTable: true };
+      }
+      let b = i - 1;
+      while (b >= 0 && isBranchCodeToken(toks[b])) b--;
+      if (b >= 0 && isSpecValueLine(toks[b])) {
+        let val = toks[b];
+        if (b >= 1 && isSpecValueLine(toks[b - 1]) && /^[（(]/.test(val)) {
+          val = toks[b - 1] + ' ' + val;
+        }
+        return { airSpec: val, hasBranchTable: true, hasAirInTable: true };
+      }
+    }
+  }
+
+  const totalOther = Math.max(otherRowCount, vertOtherCnt);
+  return { airSpec: '', hasBranchTable: totalOther >= 2, hasAirInTable: hasAirRow };
+}
+
+function cleanSubjectLabel(rawSubj) {
+  const s = String(rawSubj || '')
+    .replace(/\u0000+/g, '')
+    .replace(/\.(?:msg|eml|txt)$/i, '')
+    .trim();
+  if (!s) return '';
+  if (/^(?:Dear\s+(?:all|managers?|colleagues?|team)|各位|你好|大家好|Hi\s+all)\b[,:，：]?\s*$/i.test(s)) return '';
+  if (/^(?:手動輸入|輸入文字自動分析|拖拉文字|貼上文字)$/.test(s)) return '';
+  return s;
+}
+
 function analyzeEmailLocally(parsed, sourceFileName) {
-  const subj = String(parsed.subject || '').replace(/\u0000+/g, '').trim();
-  const rawBody = stripNonAirsideFormatBlocks(cleanEmailNoise(parsed.body || '')).split(/\r?\n/).filter(l => !/^\s*(?:Sent:|From:|To:|Cc:|寄件者:|寄件日期:|收件者:|副本:)/i.test(l)).join('\n');
+  const rawSubj = String(parsed.subject || '').replace(/\u0000+/g, '').trim();
+  const subj = cleanSubjectLabel(rawSubj);
+  const cleanedNoise = stripNonAirsideFormatBlocks(cleanEmailNoise(parsed.body || ''));
+  const preLines = cleanedNoise.split(/\r?\n/);
+
+  // Detect Outlook Web pasted header noise (avatar initials, Reply/Forward buttons, received timestamp, attachment size pills)
+  const effectiveAttachments = Array.isArray(parsed.attachments) ? [...parsed.attachments] : [];
+  let detectedSender = String(parsed.sender || '').trim();
+  let detectedTo = String(parsed.to || '').trim();
+  const bodyFilteredLines = [];
+
+  for (let i = 0; i < preLines.length; i++) {
+    const line = preLines[i];
+    const t = line.trim();
+    if (!t) { bodyFilteredLines.push(''); continue; }
+    // Capture To: / 收件者 line into detectedTo before stripping header line
+    const toM = t.match(/^(?:To:|收件者[:：]?)\s*(.+)$/i);
+    if (toM) {
+      if (!detectedTo) detectedTo = toM[1].trim();
+      continue;
+    }
+    if (/^(?:Sent:|From:|Cc:|Bcc:|Subject:|寄件者[:：]?|寄件日期[:：]?|副本[:：]?|密件副本[:：]?|主旨[:：]?)/i.test(t)) continue;
+    if (/^(?:回覆|全部回覆|轉寄|Reply|Reply\s+all|Forward)$/i.test(t)) continue;
+    // Outlook Web received timestamp header e.g. "28/12/2026 (週一) 10:34" or "2026/12/28 (週一) 10:34"
+    if (/^(?:\d{1,2}\/\d{1,2}\/202\d|202\d\/\d{1,2}\/\d{1,2})\s*(?:\((?:週|星期)?[一二三四五六日天]\)|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*)?\s*\d{1,2}:\d{2}(?:\s*(?:AM|PM))?$/i.test(t)) continue;
+    // Pasted attachment pill in Outlook Web: "TS8.jpeg" followed by "42 KB"
+    const nextT = (preLines[i + 1] || '').trim();
+    if (/^[^\t\n\r\/\\]{1,64}\.(?:jpe?g|png|pdf|xlsx?|docx?|pptx?|zip)$/i.test(t) && /^\d+(?:\.\d+)?\s*(?:KB|MB)$/i.test(nextT)) {
+      if (!effectiveAttachments.includes(t)) effectiveAttachments.push(t);
+      i++; // skip size line too
+      continue;
+    }
+    if (/^\d+(?:\.\d+)?\s*(?:KB|MB)$/i.test(t)) continue;
+    // Outlook Web avatar initials + sender name at top of pasted email (e.g. "SH" followed by "Sally Ho")
+    if (i <= 4 && /^[A-Z]{1,2}$/.test(t) && !AIR_BRANCH_CODE_RE.test(t) && !OTHER_BRANCH_CODE_RE.test(t) && /^[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}$/.test(nextT)) {
+      if (!detectedSender) detectedSender = nextT;
+      i++;
+      continue;
+    }
+    // Skip duplicate first line if identical to subject in pasted text
+    if (i === 0 && subj && t === subj) continue;
+    bodyFilteredLines.push(line);
+  }
+
+  const rawBody = bodyFilteredLines.join('\n').trim();
   const { top: topBody, full: fullBody } = splitTopAndFull(rawBody);
-  const combined = `${subj}\n${parsed.to || ''}\n${fullBody}`;
+  const combined = `${subj}\n${detectedTo}\n${fullBody}`.trim();
 
   const hasAirside = /\b(AIRSIDE|AIR|AS|AI)\b|Airside|啟德/i.test(combined);
   const isAllCinemas = /MCL\s*Cinema\s*Group|Dear\s*Managers|All\s*Cinemas|全線戲院|各戲院/i.test(combined);
-  const mentionsOtherBranch = /\b(K11|ONE|FG|Festival\s*Grand|Movie\s*Town|MT|CSW|Telford|TF|StagE|Cyberport)\b/i.test(combined);
+  const mentionsOtherBranch = /\b(K11|ONE|FG|Festival\s*Grand|Movie\s*Town|MT|CSW|Telford|TF|StagE|Cyberport|TKO|AMOY|CG|GW)\b/i.test(combined);
   const airsideRelevant = hasAirside || (isAllCinemas && !mentionsOtherBranch) || !mentionsOtherBranch;
 
   const movie = extractMovieName(combined);
   const shortMovie = shortenMovieTitle(movie);
   const topOps = extractTopOpsNotes(topBody);
-  let notes = extractFrontlineNotes(combined, parsed.attachments);
+  let notes = extractFrontlineNotes(combined, effectiveAttachments);
   if (topOps && !notes.includes(topOps)) notes = `⚡${topOps}` + (notes ? `；${notes}` : '');
 
-  // 0A) 工程維修 / WR2 年檢 / 停電停冷氣
-  if (/WR2|Periodic\s*Inspection|停電|電力檢查|年檢|工程維修/i.test(combined)) {
-    const inspDate = extractFirstDate(subj) || extractFirstDate(fullBody) || TODAY_STR;
+  // 0A) 工程維修 / WR2 年檢 / 停電停冷氣 / 滅蟲滅鼠 / Health Check
+  if (/WR2|Periodic\s*Inspection|停電|電力檢查|年檢|工程維修|滅蟲|滅鼠|Health\s*check/i.test(combined)) {
+    const inspDate = extractFirstDate(subj) || extractFirstDate(fullBody) || '';
     const tRangeM = fullBody.match(/(\d{2}:\d{2})\s*(?:hrs)?\s*[-–]\s*(\d{2}:\d{2})/i);
-    const tStart = tRangeM ? tRangeM[1].replace(':', '') : '0900';
+    const isWr2 = /WR2|Periodic\s*Inspection|停電|電力檢查|年檢/i.test(combined);
+    const tStart = tRangeM ? tRangeM[1].replace(':', '') : (isWr2 ? '0900' : parseChineseTime(fullBody));
     const actList = [];
     if (/Power\s*Supply|停電/i.test(combined)) actList.push(`停電停冷氣(${tRangeM ? tRangeM[1] + '-' + tRangeM[2] : '早上'})`);
     if (/projection/i.test(combined)) actList.push('通知放映部關所有設備(緊急燈及UPS除外)');
     if (/vista\s*server/i.test(combined)) actList.push('09:00關Vista Server並先通知IT');
     if (/refrigerat/i.test(combined)) actList.push('留意小賣部雪櫃食物保存');
+    const engLabel = isWr2
+      ? 'WR2年檢(停電冷氣)'
+      : (/滅鼠|滅蟲/.test(combined) ? '滅蟲滅鼠檢查' : (/Health\s*check/i.test(combined) ? '設施Health Check' : (subj.slice(0, 16) || '工程維修')));
     return [{
       date: inspDate,
-      dateMissing: false,
+      dateMissing: !inspDate,
       pinned: false,
       category: '工程維修',
-      title: `工程 ${tStart} WR2年檢(停電冷氣)`,
-      summary: `${subj}｜${parsed.sender || ''}`.replace(/｜$/, ''),
-      actionItem: actList.join('；') || '留意停電及設備開關安排',
+      title: `工程 ${tStart} ${engLabel}`.replace(/\s+/g, ' ').trim(),
+      summary: `${subj || engLabel}｜${detectedSender}`.replace(/｜$/, ''),
+      actionItem: actList.join('；') || '留意工程維修及設備安排',
       airsideRelevant,
       sourceFile: sourceFileName || '貼上文字',
       rawPreview: combined.slice(0, 4000)
@@ -1735,18 +2135,18 @@ function analyzeEmailLocally(parsed, sourceFileName) {
 
   // 0B) 片長加價 / 票價通知
   if (/片長加價|over\d+'\+\$\d+/i.test(subj)) {
-    const relDate = extractFirstDate((fullBody.match(/Release\s*date[：:]\s*([^\n\r]+)/i) || ['', ''])[1]) || extractFirstDate(fullBody) || TODAY_STR;
+    const relDate = extractFirstDate((fullBody.match(/Release\s*date[：:]\s*([^\n\r]+)/i) || ['', ''])[1]) || extractFirstDate(fullBody) || '';
     const surM = subj.match(/\((over\d+'\+\$\d+)\)/i);
     const mvM = subj.match(/}\s*(.+?)\s*\(/);
     const mvName = mvM ? mvM[1].trim() : (movie || subj);
-    const airAtt = (parsed.attachments || []).find(a => /Airside/i.test(a));
+    const airAtt = effectiveAttachments.find(a => /Airside/i.test(a));
     return [{
       date: relDate,
-      dateMissing: false,
+      dateMissing: !relDate,
       pinned: false,
       category: '片長加價',
       title: `加價 ${shortenMovieTitle(mvName)} ${surM ? '(' + surM[1] + ')' : ''}`.trim(),
-      summary: `${mvName}｜開畫日：${relDate}${airAtt ? '｜附件：' + airAtt : ''}`,
+      summary: `${mvName}${relDate ? '｜開畫日：' + relDate : ''}${airAtt ? '｜附件：' + airAtt : ''}`,
       actionItem: `2D片長加價${surM ? ' ' + surM[1] : ''}；核對Airside價目表及票房系統票價`,
       airsideRelevant,
       sourceFile: sourceFileName || '貼上文字',
@@ -1754,7 +2154,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
     }];
   }
 
-  // 1) CS留貨 / Reserve for or to customer (Priority: explicit pickup date > SessionDate > fallback; never Date_Added!)
+  // 1) CS留貨 / Reserve for or to customer (Priority: explicit pickup date > SessionDate > blank; never Date_Added!)
   if (/\bReserve\b.*\b(?:for|to)\b|留.*海報|find\s+duty\s+manager|找當值經理/i.test(combined)) {
     const custM = subj.match(/(?:for|to)\s+([A-Za-z][A-Za-z .]{1,22}|[\u4e00-\u9fff]{2,5})/i)
                || topBody.match(/(?:for|to)\s+([A-Za-z][A-Za-z .]{1,22}|[\u4e00-\u9fff]{2,5})/i);
@@ -1774,7 +2174,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
     const formDateM = combined.match(/Date\[YYYY-MM-DD\]:\s*(202\d-\d{1,2}-\d{1,2})/i);
     const sessionDate = sessMatch ? sessMatch[1].replace(/\//g, '-') : (formDateM ? formDateM[1] : '');
     const sessTime = sessMatch ? sessMatch[2].replace(':', '') : parseChineseTime((combined.match(/Session:\s*([^\n\r]+)/i) || ['', ''])[1]);
-    const finalDate = explicitPickup || sessionDate || TODAY_STR;
+    const finalDate = explicitPickup || sessionDate || '';
 
     const topClean = topBody.split(/\r?\n/).find(l => /更換|留|出示|reserve/i.test(l) && l.length > 10) || '';
     const csAction = topClean
@@ -1795,32 +2195,170 @@ function analyzeEmailLocally(parsed, sourceFileName) {
     }];
   }
 
-  // 2) 行政死線 (e.g. 聖誕裝飾 / 回覆物資 / 總部死線)
-  if (/聖誕裝飾|Decoration|請於.*回覆|回覆.*物資|物資.*盤點/i.test(combined) && !/謝票|特典場|購票贈品|\bBP\b/i.test(combined)) {
-    const cleanSubj = subj.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/, '').replace(/\([^)]+\)/g, '').trim().slice(0, 10) || '行政跟進';
-    const lines = fullBody.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    const adminResults = [];
-    const seenDates = new Set();
-    for (const l of lines) {
-      const d = extractFirstDate(l);
-      if (d && !seenDates.has(d)) {
-        seenDates.add(d);
-        const verb = /回覆/.test(l) ? '回覆' : (/擺放|完成|提交/.test(l) ? '完成擺放' : '跟進');
-        adminResults.push({
-          date: d,
-          dateMissing: false,
-          pinned: false,
-          category: '行政',
-          title: `行政 ${cleanSubj}${verb}`.slice(0, 18),
-          summary: `${subj}｜${parsed.sender || ''}`.replace(/｜$/, ''),
-          actionItem: l.slice(0, 80),
-          airsideRelevant,
-          sourceFile: sourceFileName || '貼上文字',
-          rawPreview: combined.slice(0, 4000)
-        });
-      }
+  // 2) 行政事項（MRS報表／設備裝機與物流送貨／Standee棄置／聖誕裝飾／物資盤點／人事招聘／總部回覆）
+  const isMovieOrPromoEmail = /謝票|Special\s*Screening|特典場|應援場|感謝場|購票贈品|購票特典|來場者特典|獨家送贈|特典及票價|W1\s+\d{1,2}\.\d{1,2}|會員場|Member\s*Screening|\bBP\b|包場|\bLIVE\b|Live\s*Viewing|New\s*Combo|新套餐|新小食|小食部.*(?:推廣|新|套餐)|爆谷桶|爆谷餐|燒賣餐|限定套餐|特飲套餐|Concession\s*Combo|閃光效果|Photo-sensitivit/i.test(combined);
+  if (!isMovieOrPromoEmail) {
+    // 2A) MRS 核對及提交
+    if (/\bMRS\b/.test(combined)) {
+      const mrsDate = extractFirstDate(subj) || extractFirstDate(fullBody) || '';
+      const mrsTime = parseChineseTime(fullBody) || parseChineseTime(subj);
+      const targetM = fullBody.match(/檢查(?:及修改)?\s*(\d{1,2}\/\d{1,2})\s*的?\s*MRS/i);
+      const mrsActionLine = fullBody.split(/\r?\n/).map(s => s.trim()).find(l => /MRS|放假紙|檢查/.test(l)) || '按時檢查及修改 MRS 並電郵提交';
+      return [{
+        date: mrsDate,
+        dateMissing: !mrsDate,
+        pinned: false,
+        category: '行政',
+        title: `行政 ${mrsTime} 檢查${targetM ? targetM[1] + ' ' : ''}MRS`.replace(/\s+/g, ' ').trim(),
+        summary: [subj || 'MRS 核對', detectedSender].filter(Boolean).join('｜'),
+        actionItem: mrsActionLine.slice(0, 95),
+        airsideRelevant,
+        sourceFile: sourceFileName || '貼上文字',
+        rawPreview: combined.slice(0, 4000)
+      }];
     }
-    if (adminResults.length) return adminResults;
+
+    // 2B) 設備安裝／撤機／物流送貨／分店數量表（例如：Keeta 叉電機 AIR T8 x 1 裝機）
+    const tableInfo = extractAirsideTableSpec(fullBody);
+    const isEquipOrLogistics = /叉電機|power\s*bank|充電寶|裝機|撤機|拆機|換機|收機|自助機|租借機|物流送來|師傅.*(?:裝|拆|到|上門)|擺放位置/i.test(combined);
+    if (isEquipOrLogistics || (tableInfo.hasBranchTable && tableInfo.airSpec && !/放映|開售|預售|票價|告示/.test(combined))) {
+      const isAirRel = tableInfo.hasBranchTable ? tableInfo.hasAirInTable : airsideRelevant;
+      const airSpec = tableInfo.airSpec;
+      const specNoDim = airSpec.replace(/\s*[（(][^）)]*(?:mm|cm|\d+\s*[x×]\s*\d+)[^）)]*[）)]/gi, '').trim();
+      const modelQtyM = specNoDim.match(/^([A-Za-z0-9\u4e00-\u9fff.\-+ ]+?)\s*[x×*]\s*(\d+)\b/i);
+      const modelName = modelQtyM ? modelQtyM[1].trim() : specNoDim.slice(0, 14);
+      const qtyNum = modelQtyM ? parseInt(modelQtyM[2], 10) : 1;
+
+      const brandParenM = fullBody.match(/(?:品牌|牌子)\s*[（(]([^）)]{1,20})[）)]/i);
+      const subjLeadBrandM = subj.match(/^([A-Za-z][A-Za-z0-9\-]{1,15})\b/);
+      const brand = brandParenM
+        ? brandParenM[1].trim()
+        : (subjLeadBrandM && !/^(?:RE|FW|FWD|AIR|AIRSIDE|MCL|Dear|Notice|Weekly)$/i.test(subjLeadBrandM[1]) ? subjLeadBrandM[1].trim() : '');
+      const deviceNoun = /叉電機/.test(combined) ? '叉電機'
+        : (/充電寶/.test(combined) ? '充電寶'
+        : (/power\s*bank/i.test(combined) ? 'Power Bank'
+        : (/自助機/.test(combined) ? '自助機' : '')));
+
+      let actionCore = '';
+      if (/裝機|安裝/.test(combined)) {
+        if (modelName) {
+          const suffixMach = /機$/.test(modelName) ? '' : '機';
+          actionCore = `裝${modelName}${suffixMach}${qtyNum > 1 ? 'x' + qtyNum : ''}`;
+        } else {
+          actionCore = `裝${deviceNoun || '機'}`;
+        }
+      } else if (/撤機|拆機|收機/.test(combined)) {
+        const suffixMach = modelName && !/機$/.test(modelName) ? '機' : '';
+        actionCore = modelName ? `拆${modelName}${suffixMach}` : '撤機';
+      } else if (/換機/.test(combined)) {
+        const suffixMach = modelName && !/機$/.test(modelName) ? '機' : '';
+        actionCore = modelName ? `換${modelName}${suffixMach}` : '換機';
+      } else if (modelName) {
+        actionCore = `${modelName}${qtyNum > 1 ? 'x' + qtyNum : ''} 收貨`;
+      } else {
+        actionCore = `${deviceNoun || '物資'}收貨`;
+      }
+
+      const contextTag = [brand, deviceNoun].filter(Boolean).join('');
+      const showTag = contextTag && !actionCore.toLowerCase().includes(contextTag.toLowerCase())
+        ? ` (${contextTag})`
+        : '';
+
+      // Only extract a concrete date (ignore lines that defer date to another email / TBC)
+      const concreteLines = fullBody.split(/\r?\n/).map(s => s.trim()).filter(l =>
+        l && !/將於另一個電郵通知|另行通知|日期待定|容後通知|待定|\bTBC\b/i.test(l)
+      );
+      const concreteDateLine = concreteLines.find(l => extractFirstDate(l));
+      const foundAdminDate = extractFirstDate(subj) || (concreteDateLine ? extractFirstDate(concreteDateLine) : '');
+      const foundAdminTime = concreteDateLine ? parseChineseTime(concreteDateLine) : '';
+
+      const airPrefix = isAirRel ? 'AIR ' : '';
+      const equipTitle = `行政${foundAdminTime ? ' ' + foundAdminTime : ''} ${airPrefix}${actionCore}${showTag}`.replace(/\s+/g, ' ').trim();
+
+      // Prefer attachment matching Airside's model (e.g. TS8.jpeg for T8) or list relevant attachments
+      let attNote = '';
+      if (effectiveAttachments.length) {
+        const modelKey = modelName.replace(/\s+/g, '');
+        const matchedAtt = modelKey
+          ? effectiveAttachments.find(a => a.toLowerCase().includes(modelKey.toLowerCase()) || (modelKey.toUpperCase() === 'T8' && /ts?8/i.test(a)))
+          : null;
+        attNote = `附件：${matchedAtt || effectiveAttachments.join(', ')}`;
+      }
+      const sumTopic = subj || contextTag || '設備／物資安排';
+      const sumParts = [
+        sumTopic,
+        airSpec ? `AIR：${airSpec}` : '',
+        detectedSender,
+        attNote
+      ].filter(Boolean);
+
+      const actParts = [];
+      if (/這幾天.*收到|物流送來/.test(fullBody)) {
+        actParts.push(`留意這幾天物流送來${contextTag || '設備'}${airSpec ? '（AIR：' + airSpec + '）' : ''}先行收貨點算`);
+      } else if (airSpec) {
+        actParts.push(`AIR 分配數量及規格：${airSpec}`);
+      }
+      const deferLine = fullBody.split(/\r?\n/).map(s => s.trim()).find(l => /另一個電郵通知|另行通知|擺放位置/.test(l));
+      if (deferLine) actParts.push(deferLine.replace(/[。]+$/, ''));
+      if (!actParts.length) actParts.push('跟進收貨及現場安裝安排');
+
+      return [{
+        date: foundAdminDate,
+        dateMissing: !foundAdminDate,
+        pinned: false,
+        category: '行政',
+        title: equipTitle,
+        summary: sumParts.join('｜'),
+        actionItem: actParts.join('；'),
+        airsideRelevant: isAirRel,
+        sourceFile: sourceFileName || '貼上文字',
+        rawPreview: combined.slice(0, 4000)
+      }];
+    }
+
+    // 2C) 行政死線／Standee棄置／聖誕裝飾／物資盤點／人事調動／總部回覆（支援無寫日期留空）
+    if (/聖誕裝飾|Decoration|Standee|度高牌|棄置|請於.*回覆|回覆.*物資|物資.*盤點|盤點|Staff\s*transfer|調入|調職|勞工處.*招聘|PT\s*needs/i.test(combined)) {
+      const cleanSubj = (subj || '').replace(/^(?:RE:|FW:|FWD:|轉寄:)\s*/ig, '').replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/, '').replace(/\([^)]+\)/g, '').trim().slice(0, 14) || '行政跟進';
+      const bodyLinesAdmin = fullBody.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const adminResults = [];
+      const seenDates = new Set();
+      for (const l of bodyLinesAdmin) {
+        if (/將於另一個電郵通知|另行通知|日期待定/.test(l)) continue;
+        const d = extractFirstDate(l);
+        if (d && !seenDates.has(d)) {
+          seenDates.add(d);
+          const verb = /回覆/.test(l) ? '回覆' : (/擺放|完成|提交/.test(l) ? '完成擺放' : (/棄置|移除|remove/i.test(l + ' ' + subj) ? '棄置' : '跟進'));
+          adminResults.push({
+            date: d,
+            dateMissing: false,
+            pinned: false,
+            category: '行政',
+            title: `行政 ${cleanSubj}${cleanSubj.includes(verb) ? '' : verb}`.slice(0, 22),
+            summary: [subj || cleanSubj, detectedSender].filter(Boolean).join('｜'),
+            actionItem: l.slice(0, 90),
+            airsideRelevant,
+            sourceFile: sourceFileName || '貼上文字',
+            rawPreview: combined.slice(0, 4000)
+          });
+        }
+      }
+      if (adminResults.length) return adminResults;
+
+      const subjDate = extractFirstDate(subj) || '';
+      const firstMeaningful = bodyLinesAdmin.find(l => !/^Dear\b|^Hi\b/i.test(l)) || '跟進電郵行政事項';
+      return [{
+        date: subjDate,
+        dateMissing: !subjDate,
+        pinned: false,
+        category: '行政',
+        title: `行政 ${cleanSubj}`.slice(0, 22),
+        summary: [subj || cleanSubj, detectedSender].filter(Boolean).join('｜'),
+        actionItem: firstMeaningful.slice(0, 90),
+        airsideRelevant,
+        sourceFile: sourceFileName || '貼上文字',
+        rawPreview: combined.slice(0, 4000)
+      }];
+    }
   }
 
   // 3) 贈品 (Multi-week or Single-week + Arrival/Pre-sale split + Airside Allocation)
@@ -1898,7 +2436,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
       || fullBody.match(/(?:第[一二三四]週\s*[（(]|場次限定)[^\n]{0,20}?(202\d\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}\s*月\s*\d{1,2}\s*日)/)
       || fullBody.match(/(\d{1,2}\s*月\s*\d{1,2}\s*日)場次限定/);
     const nonArrText = [arrivalLine, saleDateLine].reduce((acc, ln) => ln ? acc.replace(ln, '') : acc, fullBody);
-    const startDate = (giftRangeM ? extractFirstDate(giftRangeM[1]) : '') || extractFirstDate(subj) || extractFirstDate(nonArrText) || presaleDate || TODAY_STR;
+    const startDate = (giftRangeM ? extractFirstDate(giftRangeM[1]) : '') || extractFirstDate(subj) || extractFirstDate(nonArrText) || presaleDate || '';
     const rawGiftBrackets = [...fullBody.matchAll(/[【「]([^】」]{2,22})[】」]/g)].map(m => m[1].trim())
       .filter(t => !/預售詳情|特典詳情|贈品詳情|開售詳情|條款及細則|注意事項|購票特典|購票贈品/.test(t));
     const giftItemName = rawGiftBrackets.length ? rawGiftBrackets[0].slice(0, 14) : '';
@@ -1951,7 +2489,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
     // 2) 會員場正場（例：放映時間：2026年12月23日（三）晚上7時20分，House 3）
     const showLine = msLines.find(l => /放映時間|放映日期/.test(l) && extractFirstDate(l))
       || msLines.find(l => l !== redeemLine && extractFirstDate(l) && /(?:晚上|下午|中午|早上|\d{1,2}:\d{2}|\d{1,2}時)/.test(l));
-    const sDate = showLine ? extractFirstDate(showLine) : (extractFirstDate(topBody) || TODAY_STR);
+    const sDate = showLine ? extractFirstDate(showLine) : (extractFirstDate(topBody) || '');
     const sTime = showLine ? parseChineseTime(showLine) : parseChineseTime(topBody);
     const houseLine = msLines.find(l => /放映地點|AIRSIDE|House\s*\d|LUXE/i.test(l) && /(?:House\s*\d|H\d|LUXE)/i.test(l)) || topBody;
     const hm = houseLine.match(/(?:House\s*|H)(\d+)|(LUXE)/i);
@@ -1970,7 +2508,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
 
     msResults.push({
       date: sDate,
-      dateMissing: !showLine && !extractFirstDate(topBody),
+      dateMissing: !sDate,
       pinned: false,
       category: '會員場',
       title: `會員場 ${hTag} ${sTime} ${shortMovie || ''}${/海報/.test(topBody) ? '+派海報' : ''}`.replace(/\s+/g, ' ').trim(),
@@ -2091,9 +2629,10 @@ function analyzeEmailLocally(parsed, sourceFileName) {
       airRows.forEach(r => {
         const hTag = /^\d+$/.test(r.house) ? `H${r.house}` : (r.house || '').toUpperCase();
         const tTag = r.time ? r.time.replace(':', '') : '';
+        const resolvedDate = r.date || extractFirstDate(subj) || '';
         results.push({
-          date: r.date || extractFirstDate(subj) || TODAY_STR,
-          dateMissing: !r.date,
+          date: resolvedDate,
+          dateMissing: !resolvedDate,
           pinned: false,
           category: '特典場',
           title: `特典${hTag} ${tTag} ${shortSp}`.replace(/\s+/g, ' ').trim(),
@@ -2130,18 +2669,19 @@ function analyzeEmailLocally(parsed, sourceFileName) {
 
   // 4.9) 亂碼／過短 OCR 雜訊過濾（避免短碎片誤入日曆）
   const meaningfulChars = combined.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '');
-  const hasSignal = /AIRSIDE|AIR|MCL|H\d|House|LUXE|謝票|包場|\bBP\b|特典|贈品|海報|預售|\bLIVE\b|會員|Notice|New\s*Combo|新套餐|小食部|爆谷|燒賣|MRS|CS|維修|加價|放映|開售|門票|換領|截止|死線|回覆|Site\s*Visit|202\d[-/年]|\d{1,2}\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)|\d{1,2}月\d{1,2}日|\d{1,2}:\d{2}/i.test(combined);
+  const hasSignal = /AIRSIDE|AIR|MCL|H\d|House|LUXE|謝票|包場|\bBP\b|特典|贈品|海報|預售|\bLIVE\b|會員|Notice|New\s*Combo|新套餐|小食部|爆谷|燒賣|MRS|CS|維修|加價|放映|開售|門票|換領|截止|死線|回覆|Site\s*Visit|叉電機|power\s*bank|裝機|物流|Standee|盤點|調入|招聘|202\d[-/年]|\d{1,2}\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)|\d{1,2}月\d{1,2}日|\d{1,2}:\d{2}/i.test(combined);
   if (meaningfulChars.length < 8 || (!hasSignal && meaningfulChars.length < 24)) {
     return [];
   }
 
-  // 5) 謝票 / BP包場 / LIVE / Notice (Default general flow)
+  // 5) 謝票 / BP包場 / LIVE / New Combo / 行政 / Notice (Default general flow)
   let category = 'Notice';
   if (/謝票/.test(combined)) category = '謝票';
   else if (/\bBP\b|包場/i.test(combined)) category = 'BP包場';
   else if (/\bLIVE\b|直播|Live\s*Viewing/i.test(combined)) category = 'LIVE';
   else if (/New\s*Combo|新套餐|新小食|小食部.*(?:推廣|新|套餐)|爆谷桶|爆谷餐|燒賣餐|限定套餐|特飲套餐|Concession\s*Combo/i.test(combined)) category = 'New Combo';
   else if (/Notice|告示|閃光效果/i.test(combined)) category = 'Notice';
+  else if (/行政|報表|盤點|收貨|派送|安裝|裝機|回覆|提交|人事/i.test(combined)) category = '行政';
 
   const lines = combined.split(/\r?\n/);
   // Multi-day 謝票 & Site Visit support (tracks date headers + AS branch blocks + Hse 1 / Hse 2)
@@ -2207,11 +2747,11 @@ function analyzeEmailLocally(parsed, sourceFileName) {
         const qaTitle = `謝票 ${hTag} ${tTag}${pTag}${extraName}`.replace(/\s+/g, ' ').trim();
         const guestM = combined.match(/出席嘉賓[：:]\s*([^\n\r]+)/);
         const plateM = combined.match(/車牌[：:]\s*([A-Z0-9]{3,10})/i);
-        const sumParts = [movie ? `《${movie}》` : subj];
+        const sumParts = [movie ? `《${movie}》` : (subj || '謝票場')];
         if (guestM) sumParts.push(guestM[1].trim());
         if (plateM && !/TBC/i.test(plateM[1])) sumParts.push(`車牌:${plateM[1]}`);
         qaEvents.push({
-          date: curDate || TODAY_STR,
+          date: curDate || '',
           dateMissing: !curDate,
           pinned: false,
           category: '謝票',
@@ -2244,7 +2784,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
     const seenBp = new Set();
     const addBpSess = (sDate, sHouse, sTime) => {
       if (!sTime) return;
-      const dUse = sDate || baseDate || TODAY_STR;
+      const dUse = sDate || baseDate || '';
       const hUse = sHouse || '';
       const key = `${dUse}|${hUse}|${sTime}`;
       if (seenBp.has(key)) return;
@@ -2286,7 +2826,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
         pinned: false,
         category: 'BP包場',
         title: `BP ${s.house} ${s.time}${bpPlusTag} ${bpMovie}`.replace(/\s+/g, ' ').trim(),
-        summary: subj || firstLine,
+        summary: subj || bpMovie || 'BP包場',
         actionItem: notes || '核對包場人數、座位及音響安排',
         airsideRelevant: true,
         sourceFile: sourceFileName || '貼上文字',
@@ -2317,9 +2857,12 @@ function analyzeEmailLocally(parsed, sourceFileName) {
   } else if (category === 'LIVE') {
     title = `LIVE ${houseTag} ${timeTag} ${shortMovie}`.replace(/\s+/g, ' ').trim();
   } else if (category === 'New Combo') {
-    const comboNameM = combined.match(/[「『【]([^」』】]{2,20}(?:餐|Combo|爆谷|飲品|小食|桶|杯)[^」』】]{0,8})[」』】]/i);
+    const comboNameM = combined.match(/[「『【"]([^」』】"]{2,20}(?:餐|Combo|爆谷|飲品|小食|桶|杯)[^」』】"]{0,8})[」』】"]/i);
     const comboShort = comboNameM ? comboNameM[1].trim() : (subj.replace(/^(?:RE:|FW:|FWD:|轉寄:|New\s*Combo[:：]?)\s*/i, '').trim().slice(0, 22) || '小食新套餐');
     title = `New Combo ${comboShort}`.trim();
+  } else if (category === '行政') {
+    const adminShort = (subj.replace(/^(?:RE:|FW:|FWD:|轉寄:)\s*/i, '').trim().slice(0, 20)) || '行政跟進事項';
+    title = `行政 ${timeTag} ${adminShort}`.replace(/\s+/g, ' ').trim();
   } else {
     const noticeShort = /閃光/.test(combined) ? '閃光告示' : '告示';
     title = `Notice ${shortMovie ? `《${shortMovie}》` : ''}${noticeShort}`.trim();
@@ -2342,7 +2885,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
   if (plateMatch && !/TBC/i.test(plateMatch[1])) summaryParts.push(`車牌:${plateMatch[1]}`);
   const codeMatch = combined.match(/\b(DM\d{5,})\b/);
   if (codeMatch) summaryParts.push(codeMatch[1]);
-  if (parsed.attachments && parsed.attachments.length) summaryParts.push(`附件：${parsed.attachments.join(', ')}`);
+  if (effectiveAttachments.length) summaryParts.push(`附件：${effectiveAttachments.join(', ')}`);
 
   const results = [];
   if (presaleDate && (presaleDate !== foundDate || (presaleTimeTag && presaleTimeTag !== timeTag))) {
@@ -2352,7 +2895,7 @@ function analyzeEmailLocally(parsed, sourceFileName) {
       pinned: false,
       category: '預售',
       title: `預售 ${presaleTimeTag} ${category === 'BP包場' ? 'BP' : category} ${shortMovie || ''}`.replace(/\s+/g, ' ').trim(),
-      summary: `${summaryParts.join('｜')}｜正場日期：${foundDate || '見正場紀錄'}`,
+      summary: `${summaryParts.join('｜')}｜正場日期：${foundDate || '待定'}`,
       actionItem: `準時開賣／放飛；${notes || '核對票價及換領安排'}`,
       airsideRelevant,
       sourceFile: sourceFileName || '貼上文字',
@@ -2360,10 +2903,10 @@ function analyzeEmailLocally(parsed, sourceFileName) {
     });
   }
 
-  // Undated Notice -> Pinned!
+  // Undated Notice -> Pinned; Undated non-Notice -> Empty date ('') so user can leave blank or fill later!
   const isPinnedNotice = (category === 'Notice' && !foundDate);
   results.push({
-    date: isPinnedNotice ? '' : (foundDate || TODAY_STR),
+    date: isPinnedNotice ? '' : (foundDate || ''),
     dateMissing: !foundDate && !isPinnedNotice,
     pinned: isPinnedNotice,
     category,
@@ -2425,18 +2968,39 @@ let viewDate = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 let selectedDate = TODAY_STR;
 let selectedCats = new Set();
 let listScope = 'upcoming';
-let expandedDates = new Set();
+let expandedDates = new Set(['TBD']);
 let pinnedCollapsed = true;
+let undatedCollapsed = false;
 let activeView = 'calendar';
 let statsScope = 'month';
 let statsMonth = TODAY_STR.slice(0, 7);
 let pendingOnly = false;
 let searchQuery = '';
 
+function normalizeStoredDate(rawDate, pinned) {
+  if (pinned) return '';
+  const d = String(rawDate ?? '').trim();
+  if (!d || /^(?:PINNED|TBD|待定|待定日期|未定|未定日期)$/i.test(d)) return '';
+  return d.slice(0, 10);
+}
+
+function toCloudDateValue(ev) {
+  if (ev.pinned) return 'PINNED';
+  const d = String(ev.date || '').trim();
+  return d || 'TBD';
+}
+
 function loadStorage() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    events = raw ? JSON.parse(raw).map(e => Object.assign(e, { category: normalizeCategory(e.category) })) : [];
+    events = raw ? JSON.parse(raw).map(e => {
+      const isPin = Boolean(e.pinned) || String(e.date || '').trim().toUpperCase() === 'PINNED';
+      return Object.assign(e, {
+        pinned: isPin,
+        date: normalizeStoredDate(e.date, isPin),
+        category: normalizeCategory(e.category)
+      });
+    }) : [];
   } catch {
     events = [];
   }
@@ -2669,18 +3233,22 @@ function gasRun(fnName, ...args) {
 
 function applyCloudEvents(list, silent) {
   if (Array.isArray(list) && list.length > 0) {
-    events = list.map(ev => ({
-      id: String(ev.id || ('ev-' + Date.now())),
-      date: String(ev.date) === 'PINNED' ? '' : String(ev.date || TODAY_STR).slice(0, 10),
-      pinned: String(ev.date) === 'PINNED',
-      category: normalizeCategory(ev.category),
-      title: String(ev.title || ''),
-      summary: String(ev.summary || ''),
-      actionItem: String(ev.actionItem || ''),
-      status: String(ev.status || 'Pending'),
-      sourceText: String(ev.sourceText || ''),
-      sourceFile: String(ev.sourceText || '雲端紀錄').split(/\r?\n/)[0].trim().slice(0, 28) || '雲端紀錄'
-    }));
+    events = list.map(ev => {
+      const rawD = String(ev.date ?? '').trim();
+      const isPin = rawD.toUpperCase() === 'PINNED';
+      return {
+        id: String(ev.id || ('ev-' + Date.now())),
+        date: normalizeStoredDate(rawD, isPin),
+        pinned: isPin,
+        category: normalizeCategory(ev.category),
+        title: String(ev.title || ''),
+        summary: String(ev.summary || ''),
+        actionItem: String(ev.actionItem || ''),
+        status: String(ev.status || 'Pending'),
+        sourceText: String(ev.sourceText || ''),
+        sourceFile: String(ev.sourceText || '雲端紀錄').split(/\r?\n/)[0].trim().slice(0, 28) || '雲端紀錄'
+      };
+    });
     saveStorage();
     renderAll();
   }
@@ -2771,7 +3339,7 @@ async function syncAddEvent(ev) {
   const priority = ['謝票', 'BP包場', '特典場', '會員場'].includes(ev.category) ? 'high' : 'medium';
   const res = await cloudPost({
     action: 'add',
-    date: ev.pinned ? 'PINNED' : ev.date,
+    date: toCloudDateValue(ev),
     title: ev.title,
     priority,
     category: ev.category,
@@ -2931,6 +3499,7 @@ function renderAll() {
   }
 
   renderPinnedNotices();
+  renderUndatedEvents();
   renderCalendar();
   renderMobileAgenda();
   renderDayPanel();
@@ -3063,28 +3632,29 @@ function renderStatsView() {
     }).join('');
   }
 
-  // 2. 📡 雷達: Current month's upcoming / today pending 行政死線 ONLY (ignore past dates)
+  // 2. 📡 雷達: Current month's upcoming / today pending 行政事項 + 待定日期行政事項 (ignore past dates)
   const radarItems = events
     .filter(e =>
       (e.category === '行政' || e.category === '行政死線') &&
       e.status !== 'Done' &&
       !e.pinned &&
-      e.date &&
-      e.date.startsWith(ym) &&
-      e.date >= TODAY_STR
+      (!e.date || (e.date.startsWith(ym) && e.date >= TODAY_STR))
     )
     .sort(compareEventsChrono);
   document.getElementById('radarCountBadge').textContent = `${radarItems.length} 項`;
   const radarBox = document.getElementById('statsRadarList');
   radarBox.innerHTML = radarItems.length ? radarItems.map(ev => {
     const isToday = ev.date === TODAY_STR;
-    return `<button type="button" data-jump-date="${esc(ev.date)}" class="w-full text-left p-2.5 rounded-xl border border-[#e6e2d8] bg-[#fdfcf9] hover:bg-[#f2efe8] transition">
+    const isUndated = !ev.date;
+    const actionAttr = isUndated ? `data-edit-id="${esc(ev.id)}"` : `data-jump-date="${esc(ev.date)}"`;
+    return `<button type="button" ${actionAttr} class="w-full text-left p-2.5 rounded-xl border border-[#e6e2d8] bg-[#fdfcf9] hover:bg-[#f2efe8] transition">
       <div class="flex items-center justify-between gap-2 mb-1">
         <div class="flex items-center gap-1.5 min-w-0">
           ${isToday ? '<span class="px-1.5 py-0.5 rounded-full bg-[#3b525f] text-[#fdfcf9] text-[10px] font-bold shrink-0">今日</span>' : ''}
+          ${isUndated ? '<span class="px-1.5 py-0.5 rounded-full bg-[#f6f0d8] text-[#7c6018] text-[10px] font-bold shrink-0">待定</span>' : ''}
           <span class="text-xs font-bold text-[#242627] truncate">${esc(ev.title)}</span>
         </div>
-        <span class="text-[11px] font-semibold text-[#52565a] shrink-0">${esc(ev.date.slice(5))}</span>
+        <span class="text-[11px] font-semibold text-[#52565a] shrink-0">${isUndated ? '補填日期' : esc(ev.date.slice(5))}</span>
       </div>
       ${ev.actionItem ? `<div class="text-[11px] text-[#52565a] truncate">${esc(ev.actionItem)}</div>` : ''}
     </button>`;
@@ -3173,6 +3743,26 @@ function renderPinnedNotices() {
       </div>
     </div>
   `).join('');
+}
+
+function renderUndatedEvents() {
+  const sec = document.getElementById('undatedSection');
+  const listEl = document.getElementById('undatedList');
+  const cntEl = document.getElementById('undatedCount');
+  const dotsEl = document.getElementById('undatedDots');
+  const chevEl = document.getElementById('undatedChevron');
+  if (!sec || !listEl) return;
+  const undated = getFilteredEvents().filter(e => !e.pinned && !e.date && e.status !== 'Done');
+  if (!undated.length) {
+    sec.classList.add('hidden');
+    return;
+  }
+  sec.classList.remove('hidden');
+  if (cntEl) cntEl.textContent = `${undated.length} 項`;
+  if (dotsEl) dotsEl.innerHTML = undated.slice(0, 6).map(ev => `<span class="w-2 h-2 rounded-full dot-${catCssKey(ev.category)}"></span>`).join('');
+  if (chevEl) chevEl.textContent = undatedCollapsed ? '▸' : '▾';
+  listEl.classList.toggle('hidden', undatedCollapsed);
+  listEl.innerHTML = undated.map(eventCardHTML).join('');
 }
 
 function renderCalendar() {
@@ -3394,7 +3984,7 @@ function renderAllList() {
   const ym = `${viewDate.getFullYear()}-${pad2(viewDate.getMonth() + 1)}`;
   const allFiltered = getFilteredEvents();
   const list = allFiltered.filter(ev => {
-    if (listScope === 'upcoming') return ev.pinned || (ev.date && ev.date >= TODAY_STR);
+    if (listScope === 'upcoming') return ev.pinned || !ev.date || (ev.date >= TODAY_STR);
     if (listScope === 'month') return !ev.pinned && ev.date && ev.date.startsWith(ym);
     return true;
   });
@@ -3409,7 +3999,7 @@ function renderAllList() {
   const groups = [];
   const map = {};
   list.forEach(ev => {
-    const key = ev.pinned ? 'PINNED' : (ev.date || '未知日期');
+    const key = ev.pinned ? 'PINNED' : (ev.date || 'TBD');
     if (!map[key]) {
       map[key] = [];
       groups.push(key);
@@ -3423,6 +4013,9 @@ function renderAllList() {
     let badge = '';
     if (key === 'PINNED') {
       label = '置頂 Notice';
+    } else if (key === 'TBD') {
+      label = '待定日期';
+      badge = '<span class="px-1.5 py-0.5 rounded-full bg-[#f6f0d8] text-[#7c6018] text-[10px] font-bold">可後補</span>';
     } else {
       const dObj = new Date(key + 'T00:00:00');
       const wd = isNaN(dObj.getTime()) ? '' : ` (${wdNames[dObj.getDay()]})`;
@@ -3464,12 +4057,12 @@ function renderStaging() {
   if (aiBtn) aiBtn.classList.add('hidden');
 
   listEl.innerHTML = stagedItems.map((item, idx) => `
-    <div class="rounded-xl border ${item.airsideRelevant ? 'border-[#e6e2d8] bg-[#18181c]' : 'border-[#ebd8d4] bg-[#faf2f0]'} p-3 space-y-2">
+    <div class="rounded-xl border ${item.airsideRelevant ? 'border-[#e6e2d8] bg-[#f6f4ef]' : 'border-[#ebd8d4] bg-[#faf2f0]'} p-3 space-y-2">
       <div class="flex items-center justify-between gap-2 flex-wrap">
         <div class="flex items-center gap-2">
           <span class="text-xs font-bold text-[#52565a]">${esc(item.sourceFile)}</span>
           ${!item.airsideRelevant ? '<span class="text-[11px] font-bold px-2 py-0.5 rounded bg-[#f6e9e6] text-[#9c3f35]">非 Airside 項目</span>' : '<span class="text-[11px] font-bold px-2 py-0.5 rounded bg-[#e6f0ea] text-[#2b614b]">適用 Airside</span>'}
-          ${item.pinned ? '<span class="text-[11px] font-bold px-2 py-0.5 rounded bg-[#f6f0d8] text-[#7c6018]">置頂 Notice</span>' : (item.dateMissing ? '<span class="text-[11px] font-bold px-2 py-0.5 rounded bg-[#f6f0d8] text-[#7c6018]">請手選日期</span>' : '')}
+          ${item.pinned ? '<span class="text-[11px] font-bold px-2 py-0.5 rounded bg-[#f6f0d8] text-[#7c6018]">置頂 Notice</span>' : (item.dateMissing || !item.date ? '<span class="text-[11px] font-bold px-2 py-0.5 rounded bg-[#f6f0d8] text-[#7c6018]">日期待定（可留空）</span>' : '')}
         </div>
         <div class="flex items-center gap-1.5">
           ${item.category !== '預售' ? `<button data-stage-split="${idx}" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold" title="複製多一條「預售日」紀錄">＋ 拆出預售日</button>` : ''}
@@ -3478,7 +4071,7 @@ function renderStaging() {
         </div>
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-        <input data-stage-field="date" data-idx="${idx}" type="date" value="${esc(item.date)}" class="sm:col-span-3 rounded-lg border ${item.dateMissing ? 'border-amber-400 bg-amber-50 text-[#242627]' : 'border-[#e6e2d8] bg-[#fdfcf9] text-[#242627]'} px-2.5 py-1.5 text-xs font-semibold" />
+        <input data-stage-field="date" data-idx="${idx}" type="date" value="${esc(item.date)}" class="sm:col-span-3 rounded-lg border ${item.dateMissing || !item.date ? 'border-amber-400 bg-amber-50 text-[#242627]' : 'border-[#e6e2d8] bg-[#fdfcf9] text-[#242627]'} px-2.5 py-1.5 text-xs font-semibold" />
         <select data-stage-field="category" data-idx="${idx}" class="sm:col-span-2 rounded-lg border border-[#e6e2d8] bg-[#fdfcf9] text-[#242627] px-2 py-1.5 text-xs font-semibold">
           ${['謝票','BP包場','贈品','特典場','LIVE','會員場','預售','CS留貨','行政','工程維修','片長加價','Notice','New Combo'].map(c => `<option value="${c}" ${item.category===c?'selected':''}>${c}</option>`).join('')}
         </select>
@@ -3622,9 +4215,10 @@ async function parseEmailSmart(parsed, sourceFileName) {
       return {
         items: remoteEvents.map(ev => {
           const isPin = String(ev.date || '').toUpperCase() === 'PINNED' || Boolean(ev.pinned);
+          const cleanD = normalizeStoredDate(ev.date, isPin);
           return {
-            date: isPin ? '' : (ev.date || TODAY_STR),
-            dateMissing: !isPin && !ev.date,
+            date: cleanD,
+            dateMissing: !isPin && !cleanD,
             pinned: isPin,
             category: normalizeCategory(ev.category || '行政'),
             title: ev.title || subj.slice(0, 30) || '跟進事項',
@@ -3662,7 +4256,7 @@ async function handleFiles(fileList) {
         parsedObj = parseOutlookMsg(buf);
       } else {
         const text = await file.text();
-        parsedObj = { subject: file.name, body: text, attachments: [] };
+        parsedObj = parseEmlFile(text, file.name);
       }
       const res = await parseEmailSmart(parsedObj, file.name);
       if (res.mode === 'fallback') anyFallback = true;
@@ -3864,7 +4458,7 @@ function exportICS() {
 function addOrMergeEvent(it) {
   const newEv = {
     id: 'ev-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
-    date: it.pinned ? '' : (it.date || TODAY_STR),
+    date: normalizeStoredDate(it.date, Boolean(it.pinned)),
     pinned: Boolean(it.pinned),
     category: it.category,
     title: it.title,
@@ -3956,7 +4550,7 @@ function renderEditMultiPanel() {
   header.textContent = `已自動拆出 ${editModalBatch.length} 個活動（已選 ${checkedCnt} 項，點按可逐項核對修改）`;
   tabs.innerHTML = editModalBatch.map((it, idx) => {
     const active = idx === editModalBatchIdx;
-    const shortD = it.pinned ? '置頂' : (it.date ? it.date.slice(5) : '未定日');
+    const shortD = it.pinned ? '置頂' : (it.date ? it.date.slice(5) : '待定');
     return `<div class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${active ? 'bg-[#3b525f] text-white border-[#3b525f] font-bold' : 'bg-[#fdfcf9] text-[#242627] border-[#e6e2d8]'}">
       <input type="checkbox" data-batch-check="${idx}" ${it._checked !== false ? 'checked' : ''} class="rounded cursor-pointer" />
       <button type="button" data-batch-idx="${idx}" class="text-left truncate max-w-[140px]">#${idx + 1} ${esc(shortD)} ${esc(it.category || '')}</button>
@@ -3995,7 +4589,7 @@ function openEditModal(ev) {
 function applyParsedItemToEditForm(item) {
   if (!item) return;
   document.getElementById('editPinned').checked = Boolean(item.pinned);
-  document.getElementById('editDate').value = item.pinned ? '' : (item.date || selectedDate || TODAY_STR);
+  document.getElementById('editDate').value = item.pinned ? '' : normalizeStoredDate(item.date, false);
   const catSel = document.getElementById('editCategory');
   const normCat = normalizeCategory(item.category || 'Notice');
   if (Array.from(catSel.options).some(o => o.value === normCat)) catSel.value = normCat;
@@ -4025,7 +4619,7 @@ async function handleEditModalDrop(fileList, plainText) {
           parsedObj = parseOutlookMsg(buf);
         } else {
           const text = await file.text();
-          parsedObj = { subject: file.name, body: text, attachments: [] };
+          parsedObj = parseEmlFile(text, file.name);
         }
         const res = await parseEmailSmart(parsedObj, file.name);
         if (res && res.mode === 'fallback') anyFallback = true;
@@ -4146,7 +4740,7 @@ function bindEvents() {
     const field = e.target.dataset.stageField;
     if (idx !== undefined && field && stagedItems[idx]) {
       stagedItems[idx][field] = e.target.value;
-      if (field === 'date') stagedItems[idx].dateMissing = false;
+      if (field === 'date') stagedItems[idx].dateMissing = !e.target.value;
     }
   });
   document.getElementById('stagingList').addEventListener('click', e => {
@@ -4157,11 +4751,11 @@ function bindEvents() {
       const orig = stagedItems[Number(splitIdx)];
       if (orig) {
         stagedItems.splice(Number(splitIdx), 0, {
-          date: TODAY_STR,
+          date: '',
           dateMissing: true,
           category: '預售',
           title: `預售 1200 ${orig.title}`,
-          summary: `${orig.summary}｜正場日期：${orig.date}`,
+          summary: `${orig.summary}｜正場日期：${orig.date || '待定'}`,
           actionItem: `準時開賣／放飛；${orig.actionItem}`,
           airsideRelevant: orig.airsideRelevant,
           sourceFile: orig.sourceFile,
@@ -4198,7 +4792,7 @@ function bindEvents() {
         if (y && m) viewDate = new Date(y, m - 1, 1);
       }
       saveStorage(); renderAll();
-      showToast(res.merged ? '🔄 偵測到同一場次更新，已自動合併！' : (res.ev.pinned ? '📌 已加入長期置頂 Notice 區！' : '已加入日曆！'), true);
+      showToast(res.merged ? '🔄 偵測到同一場次更新，已自動合併！' : (res.ev.pinned ? '📌 已加入長期置頂 Notice 區！' : (!res.ev.date ? '已加入「待定日期事項」，日後可再補填日期！' : '已加入日曆！')), true);
     } else if (dropIdx !== undefined) {
       stagedItems.splice(Number(dropIdx), 1);
       renderStaging();
@@ -4492,6 +5086,12 @@ function bindEvents() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    const editBtn = e.target.closest('[data-edit-id]');
+    if (editBtn) {
+      const targetEv = events.find(x => x.id === editBtn.dataset.editId);
+      if (targetEv) openEditModal(targetEv);
+      return;
+    }
     const btn = e.target.closest('[data-jump-date]');
     if (!btn) return;
     const ds = btn.dataset.jumpDate;
@@ -4525,6 +5125,13 @@ function bindEvents() {
     pinnedCollapsed = !pinnedCollapsed;
     renderPinnedNotices();
   });
+  const btnToggleUndated = document.getElementById('btnToggleUndated');
+  if (btnToggleUndated) {
+    btnToggleUndated.addEventListener('click', () => {
+      undatedCollapsed = !undatedCollapsed;
+      renderUndatedEvents();
+    });
+  }
   document.getElementById('allEventsList').addEventListener('click', e => {
     const gBtn = e.target.closest('[data-group-toggle]');
     if (!gBtn) return;
@@ -4650,9 +5257,11 @@ function bindEvents() {
     renderAll();
   });
 
-  // Event card actions (delegated on both lists)
-  ['pinnedList', 'dayEventsList', 'allEventsList', 'mobileAgendaList'].forEach(id => {
-    document.getElementById(id).addEventListener('click', e => {
+  // Event card actions (delegated on all event lists)
+  ['pinnedList', 'undatedList', 'dayEventsList', 'allEventsList', 'mobileAgendaList'].forEach(id => {
+    const listContainer = document.getElementById(id);
+    if (!listContainer) return;
+    listContainer.addEventListener('click', e => {
       const btn = e.target.closest('[data-act]');
       if (!btn) return;
       e.preventDefault();
@@ -4787,14 +5396,21 @@ function bindEvents() {
   }
 
   // Add / Edit modal
+  const btnClearEditDate = document.getElementById('btnClearEditDate');
+  if (btnClearEditDate) {
+    btnClearEditDate.addEventListener('click', () => {
+      document.getElementById('editDate').value = '';
+      document.getElementById('editPinned').checked = false;
+    });
+  }
   document.getElementById('btnManualAdd').addEventListener('click', () => openEditModal(null));
   document.getElementById('btnAddForDay').addEventListener('click', () => openEditModal(null));
   document.getElementById('btnSaveEdit').addEventListener('click', () => {
     const id = document.getElementById('editId').value;
     if (!id && editModalBatch.length > 1) {
       syncCurrentFormToBatch();
-      const chosen = editModalBatch.filter(x => x._checked !== false && x.title && (x.pinned || x.date));
-      if (!chosen.length) { showToast('請最少勾選 1 項並填妥日期與標題'); return; }
+      const chosen = editModalBatch.filter(x => x._checked !== false && x.title);
+      if (!chosen.length) { showToast('請最少勾選 1 項並填妥標題'); return; }
       const addedIds = [];
       let mergedCnt = 0;
       chosen.forEach(it => {
@@ -4824,7 +5440,7 @@ function bindEvents() {
     const title = document.getElementById('editTitle').value.trim();
     const summary = document.getElementById('editSummary').value.trim();
     const actionItem = document.getElementById('editAction').value.trim();
-    if ((!pinned && !date) || !title) { showToast('請填寫日期（或勾選長期置頂）同標題'); return; }
+    if (!title) { showToast('請填寫標題（日期可留空待定）'); return; }
     if (id) {
       const ev = events.find(x => x.id === id);
       if (ev) {
@@ -4853,7 +5469,7 @@ function bindEvents() {
     saveStorage();
     document.getElementById('editModal').classList.add('hidden');
     renderAll();
-    showToast('已儲存到日曆', true);
+    showToast(!pinned && !date ? '已儲存至「待定日期事項」' : '已儲存到日曆', true);
   });
 
   // Settings & backup
@@ -4887,8 +5503,8 @@ function bindEvents() {
         const d = await r.json();
         if (d && d.ok && Array.isArray(d.events)) cloudList = d.events;
       }
-      const existingKeys = new Set(cloudList.map(c => `${String(c.pinned ? 'PINNED' : c.date).trim().toUpperCase()}|${String(c.title).trim().toLowerCase()}`));
-      const missing = events.filter(ev => !existingKeys.has(`${String(ev.pinned ? 'PINNED' : ev.date).trim().toUpperCase()}|${String(ev.title).trim().toLowerCase()}`));
+      const existingKeys = new Set(cloudList.map(c => `${toCloudDateValue({ pinned: Boolean(c.pinned) || String(c.date || '').trim().toUpperCase() === 'PINNED', date: normalizeStoredDate(c.date, false) }).toUpperCase()}|${String(c.title).trim().toLowerCase()}`));
+      const missing = events.filter(ev => !existingKeys.has(`${toCloudDateValue(ev).toUpperCase()}|${String(ev.title).trim().toLowerCase()}`));
       if (missing.length === 0) {
         showToast('☁️ 雲端紀錄已完全齊全，無需補推（已自動跳過重複項目）');
         return;
@@ -4898,7 +5514,7 @@ function bindEvents() {
       for (const ev of missing) {
         const res = await cloudPost({
           action: 'add',
-          date: ev.pinned ? 'PINNED' : ev.date,
+          date: toCloudDateValue(ev),
           title: ev.title,
           priority: ['謝票', 'BP包場', '特典場', 'LIVE', '會員場', '工程維修'].includes(ev.category) ? 'high' : 'medium',
           category: ev.category,
@@ -4973,7 +5589,7 @@ function bindEvents() {
     events.forEach(ev => {
       const pri = ['謝票','BP包場','特典場','LIVE','工程維修'].includes(ev.category) ? 'high' : 'medium';
       rows.push([
-        ev.id, ev.pinned ? 'PINNED' : ev.date, ev.title, pri, ev.category,
+        ev.id, toCloudDateValue(ev), ev.title, pri, ev.category,
         ev.summary, ev.actionItem, ev.sourceFile || '網頁匯出', TODAY_STR, ev.status || 'Pending'
       ].map(csvEsc).join(','));
     });
